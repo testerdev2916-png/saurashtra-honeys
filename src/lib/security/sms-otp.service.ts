@@ -134,7 +134,85 @@ export async function sendSmsOtp({
     createdAt: Date.now(),
   });
 
-  // 1. Twilio Integration (Global & Indian Delivery)
+  // 1. WhatsApp Business Cloud API Integration (Primary Gateway)
+  const waAccessToken = process.env.WHATSAPP_ACCESS_TOKEN;
+  const waPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+  const waOtpTemplate = process.env.WHATSAPP_OTP_TEMPLATE;
+
+  if (waAccessToken && waPhoneId) {
+    try {
+      const cleanDigits = phone.replace(/\D/g, "");
+      const recipientNumber = cleanDigits.length === 10 ? `91${cleanDigits}` : cleanDigits;
+
+      const payload: Record<string, unknown> = waOtpTemplate
+        ? {
+            messaging_product: "whatsapp",
+            to: recipientNumber,
+            type: "template",
+            template: {
+              name: waOtpTemplate,
+              language: { code: process.env.WHATSAPP_TEMPLATE_LANG || "en" },
+              components: [
+                {
+                  type: "body",
+                  parameters: [{ type: "text", text: otp }],
+                },
+                {
+                  type: "button",
+                  sub_type: "url",
+                  index: "0",
+                  parameters: [{ type: "text", text: otp }],
+                },
+              ],
+            },
+          }
+        : {
+            messaging_product: "whatsapp",
+            recipient_type: "individual",
+            to: recipientNumber,
+            type: "text",
+            text: {
+              preview_url: false,
+              body: `*Saurashtra Honey*\n\nYour COD verification code is: *${otp}*\n\nValid for 5 minutes. Please do not share this code with anyone.`,
+            },
+          };
+
+      const res = await fetch(`https://graph.facebook.com/v21.0/${waPhoneId}/messages`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${waAccessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        const errorText = await res.text();
+        console.error("[WhatsApp Gateway] Error sending OTP:", errorText);
+        let errorMsg = "WhatsApp OTP delivery failed.";
+        try {
+          const errObj = JSON.parse(errorText);
+          if (errObj?.error?.message) {
+            errorMsg = errObj.error.message;
+          }
+        } catch {}
+        return { success: false, provider: "whatsapp", error: errorMsg };
+      } else {
+        const resJson = (await res.json()) as { messages?: Array<{ id: string }> };
+        console.log(`[WhatsApp Gateway] Successfully delivered OTP to ${recipientNumber}, messageId: ${resJson.messages?.[0]?.id}`);
+        return {
+          success: true,
+          provider: "whatsapp",
+          messageId: resJson.messages?.[0]?.id,
+        };
+      }
+    } catch (err) {
+      console.error("[WhatsApp Gateway] Exception sending OTP:", err);
+      return { success: false, provider: "whatsapp", error: (err as Error).message };
+    }
+  }
+
+  // 2. Twilio Integration (Global & Indian Delivery)
   const twilioSid = process.env.TWILIO_ACCOUNT_SID;
   const twilioToken = process.env.TWILIO_AUTH_TOKEN;
   const twilioFrom = process.env.TWILIO_PHONE_NUMBER;
@@ -172,7 +250,7 @@ export async function sendSmsOtp({
     }
   }
 
-  // 2. Fast2SMS / Indian SMS Gateway Integration
+  // 3. Fast2SMS / Indian SMS Gateway Integration
   const fast2SmsKey = process.env.FAST2SMS_API_KEY || process.env.SMS_PROVIDER_API_KEY;
   if (fast2SmsKey) {
     try {
@@ -200,78 +278,6 @@ export async function sendSmsOtp({
     } catch (err) {
       console.error("[SMS Gateway] Fast2SMS exception:", err);
       return { success: false, provider: "fast2sms", error: (err as Error).message };
-    }
-  }
-
-  // 3. WhatsApp Business Cloud API Integration
-  const waAccessToken = process.env.WHATSAPP_ACCESS_TOKEN;
-  const waPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID;
-  const waOtpTemplate = process.env.WHATSAPP_OTP_TEMPLATE;
-
-  if (waAccessToken && waPhoneId) {
-    try {
-      const nationalDigits = phone.replace(/\D/g, "");
-      const payload: Record<string, unknown> = waOtpTemplate
-        ? {
-            messaging_product: "whatsapp",
-            to: nationalDigits,
-            type: "template",
-            template: {
-              name: waOtpTemplate,
-              language: { code: process.env.WHATSAPP_TEMPLATE_LANG || "en" },
-              components: [
-                {
-                  type: "body",
-                  parameters: [{ type: "text", text: otp }],
-                },
-                {
-                  type: "button",
-                  sub_type: "url",
-                  index: "0",
-                  parameters: [{ type: "text", text: otp }],
-                },
-              ],
-            },
-          }
-        : {
-            messaging_product: "whatsapp",
-            to: nationalDigits,
-            type: "text",
-            text: {
-              body: `Your Saurashtra Honey verification code is: ${otp}\n\nValid for 5 minutes. Please do not share this code with anyone.`,
-            },
-          };
-
-      const res = await fetch(`https://graph.facebook.com/v19.0/${waPhoneId}/messages`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${waAccessToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-      });
-
-      if (!res.ok) {
-        const errorText = await res.text();
-        console.error("[WhatsApp Gateway] Error sending OTP:", errorText);
-        let errorMsg = "WhatsApp OTP delivery failed.";
-        try {
-          const errObj = JSON.parse(errorText);
-          if (errObj?.error?.message) {
-            errorMsg = errObj.error.message;
-          }
-        } catch {}
-        return { success: false, provider: "whatsapp", error: errorMsg };
-      } else {
-        const resJson = (await res.json()) as { messages?: Array<{ id: string }> };
-        return {
-          success: true,
-          provider: "whatsapp",
-          messageId: resJson.messages?.[0]?.id,
-        };
-      }
-    } catch (err) {
-      console.error("[WhatsApp Gateway] Exception sending OTP:", err);
     }
   }
 
