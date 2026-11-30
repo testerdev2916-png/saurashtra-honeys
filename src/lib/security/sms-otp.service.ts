@@ -254,6 +254,14 @@ export async function sendSmsOtp({
       if (!res.ok) {
         const errorText = await res.text();
         console.error("[WhatsApp Gateway] Error sending OTP:", errorText);
+        let errorMsg = "WhatsApp OTP delivery failed.";
+        try {
+          const errObj = JSON.parse(errorText);
+          if (errObj?.error?.message) {
+            errorMsg = errObj.error.message;
+          }
+        } catch {}
+        return { success: false, provider: "whatsapp", error: errorMsg };
       } else {
         const resJson = (await res.json()) as { messages?: Array<{ id: string }> };
         return {
