@@ -253,8 +253,8 @@ function Checkout() {
       return;
     }
 
-    // Cash on Delivery OTP Verification Enforcement (only if SMS/WhatsApp gateway is active)
-    if (method === "cod" && codOtpRequired) {
+    // Cash on Delivery OTP Verification Enforcement (Strict: No unverified COD orders allowed)
+    if (method === "cod") {
       const cleanInput = form.phone.trim().replace(/\D/g, "").slice(-10);
       const cleanVerified = verifiedPhone ? verifiedPhone.trim().replace(/\D/g, "").slice(-10) : "";
       const isVerified = cleanVerified && cleanInput === cleanVerified;

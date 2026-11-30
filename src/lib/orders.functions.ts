@@ -176,16 +176,6 @@ export async function insertOrderRow(
     }
     const phone = normPhone.phone;
 
-    // Check if SMS / WhatsApp gateway is configured for enforcing COD OTP verification
-    const isGatewayConfigured = isSmsGatewayConfigured();
-    const isCodOtpEnforced = process.env.ENFORCE_COD_OTP !== "false" && isGatewayConfigured;
-
-    if (!isCodOtpEnforced) {
-      // Gateway is not configured or OTP explicitly disabled - allow COD order directly!
-      isPhoneVerified = true;
-      verificationMethod = isGatewayConfigured ? "bypassed_by_config" : "gateway_offline_direct";
-    }
-
     // A. Check user profile for permanently verified phone matching order phone
     try {
       const { data: profile } = await supabaseClient
