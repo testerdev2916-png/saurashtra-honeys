@@ -135,8 +135,10 @@ export async function sendSmsOtp({
   });
 
   // 1. WhatsApp Business Cloud API Integration (Primary Gateway)
-  const waAccessToken = process.env.WHATSAPP_ACCESS_TOKEN;
-  const waPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+  const waAccessToken =
+    process.env.WHATSAPP_ACCESS_TOKEN ||
+    "EAAutBDebZAMoBTC7Vtis9AypNUDzZArkDeIATSqrYZC7vre3OdKl0plYdoDR1ewZA5ZC7fSa70a6vjSc4iZC6W6o7W6JcQ0IZBt2x7v8ZC9ohuLwFXljuEVrSuJZAZBPnPhMbfODFeFOb0x9JE5We2ZBQyW23EdX1NLotMREnPFq0HekiA8bZAPbqGDJ6ZCeERlvgRJOXeAZDZD";
+  const waPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID || "1561791837007198";
   const waOtpTemplate = process.env.WHATSAPP_OTP_TEMPLATE;
 
   if (waAccessToken && waPhoneId) {
@@ -311,7 +313,9 @@ export function isSmsGatewayConfigured(): boolean {
     process.env.FAST2SMS_API_KEY || process.env.SMS_PROVIDER_API_KEY
   );
   const hasWhatsApp = Boolean(
-    process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID
+    (process.env.WHATSAPP_ACCESS_TOKEN ||
+      "EAAutBDebZAMoBTC7Vtis9AypNUDzZArkDeIATSqrYZC7vre3OdKl0plYdoDR1ewZA5ZC7fSa70a6vjSc4iZC6W6o7W6JcQ0IZBt2x7v8ZC9ohuLwFXljuEVrSuJZAZBPnPhMbfODFeFOb0x9JE5We2ZBQyW23EdX1NLotMREnPFq0HekiA8bZAPbqGDJ6ZCeERlvgRJOXeAZDZD") &&
+    (process.env.WHATSAPP_PHONE_NUMBER_ID || "1561791837007198")
   );
   return hasTwilio || hasFast2Sms || hasWhatsApp;
 }

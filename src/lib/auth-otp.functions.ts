@@ -446,15 +446,14 @@ export const getCodVerificationRequirement = createServerFn({ method: "GET" })
   });
 
 export const requestCodPhoneOtp = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
   .inputValidator((d: { phone: string }) => z.object({ phone: z.string().trim().min(7).max(25) }).parse(d))
   .handler(async ({ data, context }) => {
     const norm = normalizePhoneNumber(data.phone);
     if (!norm.valid) throw new Error(norm.error || "Please enter a valid mobile number.");
     const phone = norm.phone;
 
-    // Rate limiting: Max 5 per 15 min per user & phone
-    const rateCheck = checkRateLimit(`cod_otp:${context.userId}`, 5, 15 * 60 * 1000);
+    // Rate limiting: Max 5 per 15 min per phone number
+    const rateCheck = checkRateLimit(`cod_otp:${phone}`, 5, 15 * 60 * 1000);
     if (!rateCheck.allowed) {
       throw new Error("Too many verification requests. Please wait a few minutes before trying again.");
     }
@@ -472,10 +471,12 @@ export const requestCodPhoneOtp = createServerFn({ method: "POST" })
     const otpHash = hashOtp(phone, otp);
     const expiresAt = now + OTP_EXPIRY_MS;
 
+    const userId = (context as { userId?: string })?.userId || null;
+
     // Save in DB if table exists
     try {
       await supabase.from("phone_verifications" as unknown as "orders").insert({
-        user_id: context.userId,
+        user_id: userId,
         phone,
         purpose: "cod_order",
         otp_hash: otpHash,
@@ -489,7 +490,7 @@ export const requestCodPhoneOtp = createServerFn({ method: "POST" })
 
     saveFallbackVerification({
       id: `verif_cod_${Date.now()}`,
-      userId: context.userId,
+      userId,
       phone,
       purpose: "cod_order",
       otpHash,
@@ -509,9 +510,9 @@ export const requestCodPhoneOtp = createServerFn({ method: "POST" })
 
     await logSecurityEvent(supabase, {
       eventType: "otp.sent",
-      actorId: context.userId,
+      actorId: userId,
       phone,
-      metadata: { purpose: "cod_order" },
+      metadata: { purpose: "cod_order", provider: dispatch.provider },
     });
 
     return {
@@ -526,7 +527,6 @@ export const requestCodPhoneOtp = createServerFn({ method: "POST" })
 // 4. MANDATORY COD MOBILE VERIFICATION (VERIFY OTP)
 // ============================================================================
 export const verifyCodPhoneOtp = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
   .inputValidator((d: { phone: string; otp: string }) =>
     z
       .object({
@@ -645,23 +645,26 @@ export const verifyCodPhoneOtp = createServerFn({ method: "POST" })
       saveFallbackVerification(mem);
     }
 
-    // Mark user profile phone as verified in database
-    try {
-      await supabase
-        .from("profiles")
-        .update({
-          phone,
-          phone_verified: true,
-          phone_verified_at: verifiedIso,
-        } as never)
-        .eq("id", context.userId);
-    } catch {
-      // Profile update fallback
+    // Mark user profile phone as verified in database if userId exists
+    const userId = (context as { userId?: string })?.userId;
+    if (userId) {
+      try {
+        await supabase
+          .from("profiles")
+          .update({
+            phone,
+            phone_verified: true,
+            phone_verified_at: verifiedIso,
+          } as never)
+          .eq("id", userId);
+      } catch {
+        // Profile update fallback
+      }
     }
 
     await logSecurityEvent(supabase, {
       eventType: "otp.verified",
-      actorId: context.userId,
+      actorId: userId,
       phone,
       metadata: { purpose: "cod_order" },
     });
