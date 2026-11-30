@@ -6,7 +6,7 @@ import { useCart } from "@/lib/cart";
 import { useAuth } from "@/lib/auth";
 import { supabase } from "@/integrations/supabase/client";
 import { createOrder, verifyRazorpay } from "@/lib/orders.functions";
-import { requestCodPhoneOtp, verifyCodPhoneOtp } from "@/lib/auth-otp.functions";
+import { requestCodPhoneOtp, verifyCodPhoneOtp, getCodVerificationRequirement } from "@/lib/auth-otp.functions";
 import { toast } from "sonner";
 import { CreditCard, Truck, ShieldCheck, Package, UserCheck, Lock, Phone, CheckCircle2, ShieldAlert } from "lucide-react";
 
@@ -66,6 +66,8 @@ function Checkout() {
   const verifyFn = useServerFn(verifyRazorpay);
   const requestCodOtpFn = useServerFn(requestCodPhoneOtp);
   const verifyCodOtpFn = useServerFn(verifyCodPhoneOtp);
+  const getCodReqFn = useServerFn(getCodVerificationRequirement);
+  const [codOtpRequired, setCodOtpRequired] = useState(false);
   const [addresses, setAddresses] = useState<SavedAddress[]>([]);
   const [selected, setSelected] = useState<string>("");
   const [form, setForm] = useState({
@@ -96,6 +98,14 @@ function Checkout() {
     const t = setInterval(() => setOtpCooldown((c) => Math.max(0, c - 1)), 1000);
     return () => clearInterval(t);
   }, [otpCooldown]);
+
+  useEffect(() => {
+    void getCodReqFn().then((res) => {
+      if (res && res.required) {
+        setCodOtpRequired(true);
+      }
+    });
+  }, [getCodReqFn]);
 
   // Enforce mandatory sign-in for checkout: redirect unauthenticated visitors
   useEffect(() => {
@@ -243,8 +253,8 @@ function Checkout() {
       return;
     }
 
-    // Cash on Delivery OTP Verification Enforcement
-    if (method === "cod") {
+    // Cash on Delivery OTP Verification Enforcement (only if SMS/WhatsApp gateway is active)
+    if (method === "cod" && codOtpRequired) {
       const cleanInput = form.phone.trim().replace(/\D/g, "").slice(-10);
       const cleanVerified = verifiedPhone ? verifiedPhone.trim().replace(/\D/g, "").slice(-10) : "";
       const isVerified = cleanVerified && cleanInput === cleanVerified;

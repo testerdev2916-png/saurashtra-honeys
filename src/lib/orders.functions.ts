@@ -16,7 +16,7 @@ import {
   checkRateLimit,
   logSecurityEvent,
 } from "./security/fake-order-detector";
-import { normalizePhoneNumber } from "./security/sms-otp.service";
+import { normalizePhoneNumber, isSmsGatewayConfigured } from "./security/sms-otp.service";
 import {
   getActiveFallbackVerification,
   saveFallbackVerification,
@@ -175,6 +175,16 @@ export async function insertOrderRow(
       throw new Error(normPhone.error || "Please enter a valid mobile number for Cash on Delivery.");
     }
     const phone = normPhone.phone;
+
+    // Check if SMS / WhatsApp gateway is configured for enforcing COD OTP verification
+    const isGatewayConfigured = isSmsGatewayConfigured();
+    const isCodOtpEnforced = process.env.ENFORCE_COD_OTP !== "false" && isGatewayConfigured;
+
+    if (!isCodOtpEnforced) {
+      // Gateway is not configured or OTP explicitly disabled - allow COD order directly!
+      isPhoneVerified = true;
+      verificationMethod = isGatewayConfigured ? "bypassed_by_config" : "gateway_offline_direct";
+    }
 
     // A. Check user profile for permanently verified phone matching order phone
     try {

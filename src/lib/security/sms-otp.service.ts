@@ -203,7 +203,71 @@ export async function sendSmsOtp({
     }
   }
 
-  // 3. Fallback: Development & Mock Provider (Zero-config development & testing)
+  // 3. WhatsApp Business Cloud API Integration
+  const waAccessToken = process.env.WHATSAPP_ACCESS_TOKEN;
+  const waPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+  const waOtpTemplate = process.env.WHATSAPP_OTP_TEMPLATE;
+
+  if (waAccessToken && waPhoneId) {
+    try {
+      const nationalDigits = phone.replace(/\D/g, "");
+      const payload: Record<string, unknown> = waOtpTemplate
+        ? {
+            messaging_product: "whatsapp",
+            to: nationalDigits,
+            type: "template",
+            template: {
+              name: waOtpTemplate,
+              language: { code: process.env.WHATSAPP_TEMPLATE_LANG || "en" },
+              components: [
+                {
+                  type: "body",
+                  parameters: [{ type: "text", text: otp }],
+                },
+                {
+                  type: "button",
+                  sub_type: "url",
+                  index: "0",
+                  parameters: [{ type: "text", text: otp }],
+                },
+              ],
+            },
+          }
+        : {
+            messaging_product: "whatsapp",
+            to: nationalDigits,
+            type: "text",
+            text: {
+              body: `Your Saurashtra Honey verification code is: ${otp}\n\nValid for 5 minutes. Please do not share this code with anyone.`,
+            },
+          };
+
+      const res = await fetch(`https://graph.facebook.com/v19.0/${waPhoneId}/messages`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${waAccessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        const errorText = await res.text();
+        console.error("[WhatsApp Gateway] Error sending OTP:", errorText);
+      } else {
+        const resJson = (await res.json()) as { messages?: Array<{ id: string }> };
+        return {
+          success: true,
+          provider: "whatsapp",
+          messageId: resJson.messages?.[0]?.id,
+        };
+      }
+    } catch (err) {
+      console.error("[WhatsApp Gateway] Exception sending OTP:", err);
+    }
+  }
+
+  // 4. Fallback: Development & Mock Provider (Zero-config development & testing)
   // Safely logs OTP for developer without throwing unhandled failures
   if (process.env.NODE_ENV !== "production") {
     console.log(`\n======================================================`);
@@ -218,6 +282,24 @@ export async function sendSmsOtp({
   }
 
   return { success: true, provider: "mock", messageId: `mock_${Date.now()}` };
+}
+
+/**
+ * Checks whether any real SMS or WhatsApp provider is configured in environment variables.
+ */
+export function isSmsGatewayConfigured(): boolean {
+  const hasTwilio = Boolean(
+    process.env.TWILIO_ACCOUNT_SID &&
+    process.env.TWILIO_AUTH_TOKEN &&
+    process.env.TWILIO_PHONE_NUMBER
+  );
+  const hasFast2Sms = Boolean(
+    process.env.FAST2SMS_API_KEY || process.env.SMS_PROVIDER_API_KEY
+  );
+  const hasWhatsApp = Boolean(
+    process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID
+  );
+  return hasTwilio || hasFast2Sms || hasWhatsApp;
 }
 
 /**

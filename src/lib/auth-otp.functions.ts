@@ -8,6 +8,7 @@ import {
   hashOtp,
   verifyOtpHash,
   sendSmsOtp,
+  isSmsGatewayConfigured,
   OTP_EXPIRY_MS,
   RESEND_COOLDOWN_MS,
   MAX_VERIFICATION_ATTEMPTS,
@@ -432,8 +433,18 @@ export const verifyMobileSignupOtp = createServerFn({ method: "POST" })
   .handler(async ({ data }) => verifyMobileSignupOtpHandler(data));
 
 // ============================================================================
-// 3. MANDATORY COD MOBILE VERIFICATION (REQUEST OTP)
+// 3. MANDATORY COD MOBILE VERIFICATION (REQUIREMENT CHECK & REQUEST OTP)
 // ============================================================================
+export const getCodVerificationRequirement = createServerFn({ method: "GET" })
+  .handler(async () => {
+    const isGatewayConfigured = isSmsGatewayConfigured();
+    const isEnforced = process.env.ENFORCE_COD_OTP !== "false" && isGatewayConfigured;
+    return {
+      required: isEnforced,
+      gatewayConfigured: isGatewayConfigured,
+    };
+  });
+
 export const requestCodPhoneOtp = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: { phone: string }) => z.object({ phone: z.string().trim().min(7).max(25) }).parse(d))
