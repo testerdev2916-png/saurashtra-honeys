@@ -16,10 +16,16 @@ import {
   checkRateLimit,
   logSecurityEvent,
 } from "./security/fake-order-detector";
-import { normalizePhoneNumber, isSmsGatewayConfigured } from "./security/sms-otp.service";
+import {
+  normalizePhoneNumber,
+  isSmsGatewayConfigured,
+  verifyVerifiedPhoneToken,
+} from "./security/sms-otp.service";
 import {
   getActiveFallbackVerification,
   saveFallbackVerification,
+  isNonceConsumed,
+  markNonceConsumed,
 } from "./auth-otp.functions";
 
 const itemSchema = z.object({
@@ -50,6 +56,7 @@ const createSchema = z.object({
   notes: z.string().max(1000).optional(),
   coupon_code: z.string().trim().max(60).optional(),
   gift_note: z.string().trim().max(500).optional(),
+  cod_verification_token: z.string().optional(),
 });
 
 async function resolveCoupon(
@@ -198,12 +205,12 @@ export async function insertOrderRow(
       // Fall through to active verification check
     }
 
-    // B. Check active, unconsumed phone verification in database
+    // B. Check active, unconsumed phone verification in database (service role required due to RLS)
     let matchedVerifId: string | null = null;
     if (!isPhoneVerified) {
       try {
         const fifteenMinAgo = new Date(Date.now() - 15 * 60 * 1000).toISOString();
-        const { data: verifs } = await supabaseClient
+        const { data: verifs } = await supabase
           .from("phone_verifications" as unknown as "orders")
           .select("id, verified_at, consumed_at")
           .eq("phone", phone)
@@ -239,6 +246,16 @@ export async function insertOrderRow(
       }
     }
 
+    // D. Check HMAC-signed phone verification proof token (resilient across worker/container boundaries)
+    if (!isPhoneVerified && data.cod_verification_token) {
+      const proof = verifyVerifiedPhoneToken(data.cod_verification_token, phone, "cod_order");
+      if (proof.valid && !isNonceConsumed(proof.nonce)) {
+        isPhoneVerified = true;
+        verificationMethod = "sms_otp";
+        markNonceConsumed(proof.nonce);
+      }
+    }
+
     if (!isPhoneVerified) {
       await logSecurityEvent(supabaseClient, {
         eventType: "order.blocked_unverified_cod",
@@ -254,7 +271,7 @@ export async function insertOrderRow(
     // Consume verification record to prevent replay attacks
     if (matchedVerifId) {
       try {
-        await supabaseClient
+        await supabase
           .from("phone_verifications" as unknown as "orders")
           .update({ consumed_at: new Date().toISOString() } as never)
           .eq("id", matchedVerifId);

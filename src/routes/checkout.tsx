@@ -87,6 +87,8 @@ function Checkout() {
 
   // Phone OTP Verification States for COD
   const [verifiedPhone, setVerifiedPhone] = useState<string | null>(null);
+  const [otpChallengeToken, setOtpChallengeToken] = useState<string | null>(null);
+  const [codVerificationToken, setCodVerificationToken] = useState<string | null>(null);
   const [showOtpModal, setShowOtpModal] = useState(false);
   const [otpCode, setOtpCode] = useState("");
   const [otpCooldown, setOtpCooldown] = useState(0);
@@ -198,6 +200,7 @@ function Checkout() {
     setSendingOtp(true);
     try {
       const res = await requestCodOtpFn({ data: { phone: form.phone.trim() } });
+      setOtpChallengeToken(res.challengeToken ?? null);
       toast.success(`Verification code sent to ${res.phone}`);
       setOtpCooldown(res.cooldownSeconds || 60);
     } catch (e) {
@@ -215,13 +218,18 @@ function Checkout() {
     setVerifyingOtp(true);
     try {
       const res = await verifyCodOtpFn({
-        data: { phone: form.phone.trim(), otp: otpCode.trim() },
+        data: {
+          phone: form.phone.trim(),
+          otp: otpCode.trim(),
+          challengeToken: otpChallengeToken ?? undefined,
+        },
       });
       toast.success(res.message || "Mobile number verified!");
       setVerifiedPhone(form.phone.trim());
+      setCodVerificationToken(res.verificationToken ?? null);
       setShowOtpModal(false);
       setOtpCode("");
-      void executeOrderPlacement(form.phone.trim());
+      void executeOrderPlacement(form.phone.trim(), res.verificationToken ?? undefined);
     } catch (e) {
       toast.error((e as Error).message || "Invalid or expired OTP code.");
     } finally {
@@ -269,7 +277,7 @@ function Checkout() {
     await executeOrderPlacement(form.phone);
   }
 
-  async function executeOrderPlacement(confirmedPhone: string) {
+  async function executeOrderPlacement(confirmedPhone: string, verificationTokenOverride?: string) {
     setBusy(true);
     const watchdog = setTimeout(() => {
       setBusy(false);
@@ -300,6 +308,7 @@ function Checkout() {
           payment_method: method,
           notes: notes || undefined,
           coupon_code: coupon?.code,
+          cod_verification_token: verificationTokenOverride ?? codVerificationToken ?? undefined,
         },
       };
 
@@ -381,6 +390,11 @@ function Checkout() {
       setBusy(false);
     } catch (e) {
       const msg = (e as Error).message || "Could not place order. Please try again.";
+      if (/verification is mandatory|verify your phone/i.test(msg)) {
+        setVerifiedPhone(null);
+        setCodVerificationToken(null);
+        setShowOtpModal(true);
+      }
       const clean = /^(fetch|network|failed to fetch|typeerror)/i.test(msg)
         ? "Network issue. Please check your connection and try again."
         : msg;

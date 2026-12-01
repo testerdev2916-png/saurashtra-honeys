@@ -7,6 +7,9 @@ import {
   generateCryptoOtp,
   hashOtp,
   verifyOtpHash,
+  createOtpChallengeToken,
+  verifyOtpChallengeToken,
+  createVerifiedPhoneToken,
   sendSmsOtp,
   isSmsGatewayConfigured,
   OTP_EXPIRY_MS,
@@ -38,7 +41,28 @@ interface FallbackVerifRecord {
   consumedAt: number | null;
 }
 
-const fallbackVerifStore = new Map<string, FallbackVerifRecord>();
+const globalOtpState = globalThis as typeof globalThis & {
+  __saurashtraFallbackVerifStore?: Map<string, FallbackVerifRecord>;
+  __saurashtraConsumedNonces?: Set<string>;
+};
+
+const fallbackVerifStore =
+  globalOtpState.__saurashtraFallbackVerifStore ??
+  (globalOtpState.__saurashtraFallbackVerifStore = new Map<string, FallbackVerifRecord>());
+
+const consumedNonces =
+  globalOtpState.__saurashtraConsumedNonces ??
+  (globalOtpState.__saurashtraConsumedNonces = new Set<string>());
+
+export function isNonceConsumed(nonce?: string): boolean {
+  return Boolean(nonce && consumedNonces.has(nonce));
+}
+
+export function markNonceConsumed(nonce?: string): void {
+  if (!nonce) return;
+  if (consumedNonces.size > 5000) consumedNonces.clear();
+  consumedNonces.add(nonce);
+}
 
 function getFallbackKey(phone: string, purpose: string): string {
   return `${phone}:${purpose}`;
@@ -471,7 +495,7 @@ export const requestCodPhoneOtp = createServerFn({ method: "POST" })
     const otpHash = hashOtp(phone, otp);
     const expiresAt = now + OTP_EXPIRY_MS;
 
-    const userId = (context as { userId?: string })?.userId || null;
+    const userId = (context as unknown as { userId?: string } | undefined)?.userId || null;
 
     // Save in DB if table exists
     try {
@@ -515,11 +539,14 @@ export const requestCodPhoneOtp = createServerFn({ method: "POST" })
       metadata: { purpose: "cod_order", provider: dispatch.provider },
     });
 
+    const challengeToken = createOtpChallengeToken(phone, "cod_order", otpHash, expiresAt);
+
     return {
       ok: true,
       phone,
       cooldownSeconds: 60,
       expiresInSeconds: 300,
+      challengeToken,
     };
   });
 
@@ -527,11 +554,12 @@ export const requestCodPhoneOtp = createServerFn({ method: "POST" })
 // 4. MANDATORY COD MOBILE VERIFICATION (VERIFY OTP)
 // ============================================================================
 export const verifyCodPhoneOtp = createServerFn({ method: "POST" })
-  .inputValidator((d: { phone: string; otp: string }) =>
+  .inputValidator((d: { phone: string; otp: string; challengeToken?: string }) =>
     z
       .object({
         phone: z.string().trim().min(7).max(25),
         otp: z.string().trim().min(4).max(8),
+        challengeToken: z.string().optional(),
       })
       .parse(d),
   )
@@ -548,6 +576,7 @@ export const verifyCodPhoneOtp = createServerFn({ method: "POST" })
       expiresAt: number;
       verifiedAt: number | null;
       isDb: boolean;
+      challengeNonce?: string;
     } | null = null;
 
     try {
@@ -591,6 +620,24 @@ export const verifyCodPhoneOtp = createServerFn({ method: "POST" })
           expiresAt: fallback.expiresAt,
           verifiedAt: fallback.verifiedAt,
           isDb: false,
+        };
+      }
+    }
+
+    if (!record && data.challengeToken) {
+      const parsedChallenge = verifyOtpChallengeToken(data.challengeToken, phone, "cod_order");
+      if (parsedChallenge.valid && parsedChallenge.otpHash && parsedChallenge.expiresAt) {
+        if (isNonceConsumed(parsedChallenge.nonce)) {
+          throw new Error("This OTP has already been verified.");
+        }
+        record = {
+          id: `token_${parsedChallenge.nonce || Date.now()}`,
+          otpHash: parsedChallenge.otpHash,
+          attempts: 0,
+          expiresAt: parsedChallenge.expiresAt,
+          verifiedAt: null,
+          isDb: false,
+          challengeNonce: parsedChallenge.nonce,
         };
       }
     }
@@ -644,9 +691,12 @@ export const verifyCodPhoneOtp = createServerFn({ method: "POST" })
       mem.verifiedAt = now;
       saveFallbackVerification(mem);
     }
+    if (record.challengeNonce) {
+      markNonceConsumed(record.challengeNonce);
+    }
 
     // Mark user profile phone as verified in database if userId exists
-    const userId = (context as { userId?: string })?.userId;
+    const userId = (context as unknown as { userId?: string } | undefined)?.userId;
     if (userId) {
       try {
         await supabase
@@ -669,10 +719,13 @@ export const verifyCodPhoneOtp = createServerFn({ method: "POST" })
       metadata: { purpose: "cod_order" },
     });
 
+    const verificationToken = createVerifiedPhoneToken(phone, "cod_order");
+
     return {
       ok: true,
       phone,
       verified: true,
+      verificationToken,
       message: "Phone number verified successfully. You can now complete your Cash on Delivery order.",
     };
   });

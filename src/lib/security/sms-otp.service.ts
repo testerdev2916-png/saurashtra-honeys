@@ -1,4 +1,4 @@
-import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 
 export type OtpPurpose = "signup" | "cod_order" | "phone_update" | "login";
 
@@ -78,16 +78,20 @@ export function generateCryptoOtp(): string {
   return String(randomInt(100000, 1000000));
 }
 
+function getOtpSigningSecret(): string {
+  return (
+    process.env.OTP_SECRET_SALT ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    "saurashtra-honey-secure-otp-salt-2026"
+  );
+}
+
 /**
  * Computes a secure SHA-256 HMAC hash of the OTP bound to the normalized phone and secret.
  * Plaintext OTPs are never stored in the database.
  */
 export function hashOtp(phone: string, otp: string): string {
-  const salt =
-    process.env.OTP_SECRET_SALT ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    "saurashtra-honey-secure-otp-salt-2026";
-  return createHmac("sha256", salt).update(`${phone}:${otp.trim()}`).digest("hex");
+  return createHmac("sha256", getOtpSigningSecret()).update(`${phone}:${otp.trim()}`).digest("hex");
 }
 
 /**
@@ -101,6 +105,129 @@ export function verifyOtpHash(phone: string, submittedOtp: string, expectedHash:
   if (a.length !== b.length) return false;
 
   return timingSafeEqual(a, b);
+}
+
+function signTokenPayload(payload: Record<string, unknown>): string {
+  const body = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = createHmac("sha256", getOtpSigningSecret()).update(body).digest("base64url");
+  return `${body}.${sig}`;
+}
+
+function verifySignedTokenPayload<T extends Record<string, unknown>>(token: string): T | null {
+  if (!token || typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [body, sig] = parts;
+  if (!body || !sig) return null;
+
+  const expectedSig = createHmac("sha256", getOtpSigningSecret()).update(body).digest("base64url");
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+
+  try {
+    return JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as T;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Creates a stateless HMAC-signed OTP challenge token bound to phone, purpose, hash, and expiry.
+ */
+export function createOtpChallengeToken(
+  phone: string,
+  purpose: OtpPurpose,
+  otpHash: string,
+  expiresAt: number,
+): string {
+  return signTokenPayload({
+    t: "otp_challenge",
+    phone,
+    purpose,
+    otpHash,
+    expiresAt,
+    nonce: randomBytes(8).toString("hex"),
+  });
+}
+
+/**
+ * Verifies an OTP challenge token and returns its hash/expiry if authentic, matching, and unexpired.
+ */
+export function verifyOtpChallengeToken(
+  token: string,
+  phone: string,
+  purpose: OtpPurpose,
+): { valid: boolean; otpHash?: string; expiresAt?: number; nonce?: string } {
+  const parsed = verifySignedTokenPayload<{
+    t?: string;
+    phone?: string;
+    purpose?: OtpPurpose;
+    otpHash?: string;
+    expiresAt?: number;
+    nonce?: string;
+  }>(token);
+
+  if (
+    !parsed ||
+    parsed.t !== "otp_challenge" ||
+    parsed.phone !== phone ||
+    parsed.purpose !== purpose ||
+    !parsed.otpHash ||
+    !parsed.expiresAt ||
+    Date.now() > parsed.expiresAt
+  ) {
+    return { valid: false };
+  }
+
+  return { valid: true, otpHash: parsed.otpHash, expiresAt: parsed.expiresAt, nonce: parsed.nonce };
+}
+
+/**
+ * Creates a short-lived HMAC-signed proof confirming OTP verification for a phone number.
+ */
+export function createVerifiedPhoneToken(
+  phone: string,
+  purpose: OtpPurpose,
+  ttlMs = 15 * 60 * 1000,
+): string {
+  return signTokenPayload({
+    t: "otp_verified",
+    phone,
+    purpose,
+    expiresAt: Date.now() + ttlMs,
+    nonce: randomBytes(8).toString("hex"),
+  });
+}
+
+/**
+ * Verifies a short-lived phone verification proof token in constant time.
+ */
+export function verifyVerifiedPhoneToken(
+  token: string,
+  phone: string,
+  purpose: OtpPurpose,
+): { valid: boolean; nonce?: string } {
+  const parsed = verifySignedTokenPayload<{
+    t?: string;
+    phone?: string;
+    purpose?: OtpPurpose;
+    expiresAt?: number;
+    nonce?: string;
+  }>(token);
+
+  if (
+    !parsed ||
+    parsed.t !== "otp_verified" ||
+    parsed.phone !== phone ||
+    parsed.purpose !== purpose ||
+    !parsed.expiresAt ||
+    Date.now() > parsed.expiresAt
+  ) {
+    return { valid: false };
+  }
+
+  return { valid: true, nonce: parsed.nonce };
 }
 
 /**
