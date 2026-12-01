@@ -139,7 +139,7 @@ export async function sendSmsOtp({
     process.env.WHATSAPP_ACCESS_TOKEN ||
     "EAAutBDebZAMoBTC7Vtis9AypNUDzZArkDeIATSqrYZC7vre3OdKl0plYdoDR1ewZA5ZC7fSa70a6vjSc4iZC6W6o7W6JcQ0IZBt2x7v8ZC9ohuLwFXljuEVrSuJZAZBPnPhMbfODFeFOb0x9JE5We2ZBQyW23EdX1NLotMREnPFq0HekiA8bZAPbqGDJ6ZCeERlvgRJOXeAZDZD";
   const waPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID || "1561791837007198";
-  const waOtpTemplate = process.env.WHATSAPP_OTP_TEMPLATE;
+  const waOtpTemplate = process.env.WHATSAPP_OTP_TEMPLATE || "saurashtra_cod_otp";
 
   if (waAccessToken && waPhoneId) {
     try {
@@ -153,7 +153,7 @@ export async function sendSmsOtp({
             type: "template",
             template: {
               name: waOtpTemplate,
-              language: { code: process.env.WHATSAPP_TEMPLATE_LANG || "en" },
+              language: { code: process.env.WHATSAPP_TEMPLATE_LANG || "en_US" },
               components: [
                 {
                   type: "body",
