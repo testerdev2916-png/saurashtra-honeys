@@ -373,6 +373,7 @@ export function Navbar() {
               )}
               <Link
                 to={user ? "/account" : "/auth"}
+                search={!user && count > 0 ? ({ redirect: "/checkout" } as never) : undefined}
                 aria-label={user ? "Account" : "Sign in"}
                 className="hover:text-gold-deep transition-colors"
               >
@@ -823,6 +824,7 @@ export function Navbar() {
                 <div className="border-t border-border p-4 grid grid-cols-2 gap-3 bg-cream/90 shrink-0">
                   <Link
                     to={user ? "/account" : "/auth"}
+                    search={!user && count > 0 ? ({ redirect: "/checkout" } as never) : undefined}
                     onClick={() => setMobileOpen(false)}
                     className="flex items-center justify-center gap-2 rounded-xl border border-border bg-white py-3 text-sm font-semibold text-espresso hover:bg-cream-deep transition-colors shadow-xs"
                   >

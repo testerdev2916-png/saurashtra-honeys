@@ -147,7 +147,7 @@ function Checkout() {
           .order("created_at", { ascending: false }),
         supabase
           .from("profiles")
-          .select("full_name, phone, phone_verified")
+          .select("full_name, phone")
           .eq("id", user.id)
           .maybeSingle(),
       ]);
@@ -157,18 +157,16 @@ function Checkout() {
       const pData = profile as unknown as {
         full_name?: string;
         phone?: string;
-        phone_verified?: boolean;
       } | null;
 
-      if (pData?.phone && pData?.phone_verified) {
-        setVerifiedPhone(pData.phone);
-      }
+      const metaPhone = (user.user_metadata as { phone?: string } | undefined)?.phone;
+      const isSyntheticPhoneEmail = (user.email ?? "").endsWith("@phone.saurashtrahoney.com");
 
       setForm((f) => ({
         ...f,
-        email: user.email ?? "",
+        email: f.email || (isSyntheticPhoneEmail ? "" : (user.email ?? "")),
         full_name: f.full_name || pData?.full_name || (user.user_metadata?.full_name ?? ""),
-        phone: f.phone || pData?.phone || "",
+        phone: f.phone || pData?.phone || metaPhone || "",
       }));
     })();
   }, [user]);

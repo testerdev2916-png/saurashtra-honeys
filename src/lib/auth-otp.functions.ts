@@ -95,7 +95,149 @@ const verifyOtpSchema = z.object({
   purpose: z.enum(["signup", "cod_order", "phone_update", "login"]).default("signup"),
   full_name: z.string().trim().min(2).max(120).optional(),
   password: z.string().min(8).max(72).optional(),
+  challengeToken: z.string().optional(),
 });
+
+async function verifySubmittedOtpRecord(
+  phone: string,
+  otp: string,
+  purpose: OtpPurpose,
+  challengeToken?: string,
+): Promise<{ verifiedIso: string }> {
+  const now = Date.now();
+  let matchedRecord: {
+    id: string;
+    otpHash: string;
+    attempts: number;
+    expiresAt: number;
+    verifiedAt: number | null;
+    isDb: boolean;
+    challengeNonce?: string;
+  } | null = null;
+
+  try {
+    const { data: dbRows } = await supabase
+      .from("phone_verifications" as unknown as "orders")
+      .select("*")
+      .eq("phone", phone)
+      .eq("purpose", purpose)
+      .is("verified_at", null)
+      .order("created_at", { ascending: false })
+      .limit(1);
+
+    if (dbRows && dbRows[0]) {
+      const row = dbRows[0] as unknown as {
+        id: string;
+        otp_hash: string;
+        attempts: number;
+        expires_at: string;
+        verified_at: string | null;
+      };
+      matchedRecord = {
+        id: row.id,
+        otpHash: row.otp_hash,
+        attempts: row.attempts,
+        expiresAt: new Date(row.expires_at).getTime(),
+        verifiedAt: row.verified_at ? new Date(row.verified_at).getTime() : null,
+        isDb: true,
+      };
+    }
+  } catch {
+    // Fall through to memory store / signed challenge token
+  }
+
+  if (!matchedRecord) {
+    const fallback = getActiveFallbackVerification(phone, purpose);
+    if (fallback) {
+      matchedRecord = {
+        id: fallback.id,
+        otpHash: fallback.otpHash,
+        attempts: fallback.attempts,
+        expiresAt: fallback.expiresAt,
+        verifiedAt: fallback.verifiedAt,
+        isDb: false,
+      };
+    }
+  }
+
+  if (!matchedRecord && challengeToken) {
+    const parsedChallenge = verifyOtpChallengeToken(challengeToken, phone, purpose);
+    if (parsedChallenge.valid && parsedChallenge.otpHash && parsedChallenge.expiresAt) {
+      if (isNonceConsumed(parsedChallenge.nonce)) {
+        throw new Error("This verification code has already been used. Please request a fresh OTP.");
+      }
+      matchedRecord = {
+        id: `token_${parsedChallenge.nonce || Date.now()}`,
+        otpHash: parsedChallenge.otpHash,
+        attempts: 0,
+        expiresAt: parsedChallenge.expiresAt,
+        verifiedAt: null,
+        isDb: false,
+        challengeNonce: parsedChallenge.nonce,
+      };
+    }
+  }
+
+  if (!matchedRecord) {
+    throw new Error("No active OTP request found for this number. Please click 'Send OTP'.");
+  }
+  if (matchedRecord.verifiedAt) {
+    throw new Error("This verification code has already been used. Please request a fresh OTP.");
+  }
+  if (now > matchedRecord.expiresAt) {
+    throw new Error("This OTP has expired (5 minute limit). Please request a new code.");
+  }
+  if (matchedRecord.attempts >= MAX_VERIFICATION_ATTEMPTS) {
+    throw new Error("Too many incorrect attempts. Please request a new OTP code.");
+  }
+
+  const isCorrect = verifyOtpHash(phone, otp, matchedRecord.otpHash);
+  if (!isCorrect) {
+    const nextAttempts = matchedRecord.attempts + 1;
+    if (matchedRecord.isDb) {
+      await supabase
+        .from("phone_verifications" as unknown as "orders")
+        .update({ attempts: nextAttempts } as never)
+        .eq("id", matchedRecord.id);
+    }
+    const memRecord = getActiveFallbackVerification(phone, purpose);
+    if (memRecord) {
+      memRecord.attempts = nextAttempts;
+      saveFallbackVerification(memRecord);
+    }
+
+    await logSecurityEvent(supabase, {
+      eventType: "otp.failed",
+      severity: "warning",
+      phone,
+      metadata: { attempts: nextAttempts, purpose },
+    });
+
+    const remaining = MAX_VERIFICATION_ATTEMPTS - nextAttempts;
+    if (remaining <= 0) {
+      throw new Error("Incorrect OTP code. Maximum attempts reached. Please request a new code.");
+    }
+    throw new Error(`Incorrect OTP code. ${remaining} attempt(s) remaining.`);
+  }
+
+  const verifiedIso = new Date().toISOString();
+  if (matchedRecord.isDb) {
+    await supabase
+      .from("phone_verifications" as unknown as "orders")
+      .update({ verified_at: verifiedIso } as never)
+      .eq("id", matchedRecord.id);
+  }
+  const memRecord = getActiveFallbackVerification(phone, purpose);
+  if (memRecord) {
+    memRecord.verifiedAt = now;
+    saveFallbackVerification(memRecord);
+  }
+  if (matchedRecord.challengeNonce) {
+    markNonceConsumed(matchedRecord.challengeNonce);
+  }
+
+  return { verifiedIso };
+}
 
 // ============================================================================
 // 1. REQUEST OTP FOR MOBILE SIGNUP / LOGIN
@@ -234,11 +376,14 @@ export async function requestMobileSignupOtpHandler(data: z.infer<typeof request
     metadata: { purpose: data.purpose, provider: dispatch.provider },
   });
 
+  const challengeToken = createOtpChallengeToken(phone, data.purpose, otpHash, expiresAt);
+
   return {
     ok: true,
     phone,
     cooldownSeconds: 60,
     expiresInSeconds: 300,
+    challengeToken,
   };
 }
 
@@ -248,208 +393,144 @@ export const requestMobileSignupOtp = createServerFn({ method: "POST" })
 
 
 // ============================================================================
-// 2. VERIFY MOBILE SIGNUP / LOGIN OTP & CREATE/ACTIVATE ACCOUNT
+// 2. VERIFY MOBILE SIGNUP / LOGIN OTP & CREATE/ACTIVATE ACCOUNT + SESSION
 // ============================================================================
 export async function verifyMobileSignupOtpHandler(data: z.infer<typeof verifyOtpSchema>) {
   const norm = normalizePhoneNumber(data.phone);
-    if (!norm.valid) throw new Error("Invalid mobile number format.");
-    const phone = norm.phone;
+  if (!norm.valid) throw new Error("Invalid mobile number format.");
+  const phone = norm.phone;
 
-    // Check rate limit on verification attempts per IP/phone
-    const verifRate = checkRateLimit(`otp_verify_attempt:${phone}`, 10, 15 * 60 * 1000);
-    if (!verifRate.allowed) {
-      throw new Error("Too many failed verification attempts. Please request a new OTP.");
+  // Check rate limit on verification attempts per phone
+  const verifRate = checkRateLimit(`otp_verify_attempt:${phone}`, 10, 15 * 60 * 1000);
+  if (!verifRate.allowed) {
+    throw new Error("Too many failed verification attempts. Please request a new OTP.");
+  }
+
+  const { verifiedIso } = await verifySubmittedOtpRecord(
+    phone,
+    data.otp,
+    data.purpose,
+    data.challengeToken,
+  );
+
+  // Locate or create Supabase Auth user so client gets a real authenticated session
+  const cleanDigits = phone.replace(/\D/g, "");
+  const last10 = cleanDigits.slice(-10);
+  const fallbackAuthEmail = `phone_${cleanDigits}@phone.saurashtrahoney.com`;
+  let userId: string | null = null;
+  let loginEmail: string | null = null;
+  let existingUser: {
+    id: string;
+    email?: string;
+    user_metadata?: Record<string, unknown>;
+  } | null = null;
+
+  // 1. Fast lookup via profiles.phone
+  try {
+    const { data: profMatches } = await supabase
+      .from("profiles")
+      .select("id")
+      .or(`phone.eq.${phone},phone.eq.${last10},phone.eq.91${last10}`)
+      .limit(1);
+    if (profMatches && profMatches[0]?.id) {
+      const { data: userRes } = await supabase.auth.admin.getUserById(profMatches[0].id);
+      if (userRes?.user) existingUser = userRes.user;
     }
+  } catch {
+    // Fall through to auth admin scan
+  }
 
-    const now = Date.now();
-    let matchedRecord: {
-      id: string;
-      otpHash: string;
-      attempts: number;
-      expiresAt: number;
-      verifiedAt: number | null;
-      isDb: boolean;
-    } | null = null;
+  // 2. Fallback scan auth.users
+  if (!existingUser) {
+    const { data: userList } = await supabase.auth.admin.listUsers({ page: 1, perPage: 1000 });
+    existingUser =
+      (userList?.users || []).find(
+        (u) =>
+          u.phone === phone ||
+          u.email === fallbackAuthEmail ||
+          (u.user_metadata as { phone?: string } | undefined)?.phone === phone,
+      ) || null;
+  }
 
-    // Check database first
+  if (existingUser) {
+    userId = existingUser.id;
+    loginEmail = existingUser.email || fallbackAuthEmail;
+    if (!existingUser.email) {
+      await supabase.auth.admin.updateUserById(userId, {
+        email: fallbackAuthEmail,
+        email_confirm: true,
+        user_metadata: {
+          ...(existingUser.user_metadata || {}),
+          phone,
+          phone_verified: true,
+        },
+      });
+    }
+  } else {
+    const { data: created, error: createErr } = await supabase.auth.admin.createUser({
+      email: fallbackAuthEmail,
+      email_confirm: true,
+      user_metadata: {
+        full_name: data.full_name || "Customer",
+        phone,
+        phone_verified: true,
+        auth_provider: "whatsapp_otp",
+      },
+    });
+    if (createErr || !created?.user) {
+      throw new Error(createErr?.message || "Could not create account for this mobile number.");
+    }
+    userId = created.user.id;
+    loginEmail = created.user.email || fallbackAuthEmail;
+  }
+
+  // Upsert public.profiles cleanly (backward-compatible if phone_verified columns are absent)
+  if (userId) {
+    const profilePatch: Record<string, unknown> = {
+      id: userId,
+      phone,
+      email: loginEmail,
+      status: "active",
+      updated_at: verifiedIso,
+    };
+    if (data.full_name) profilePatch.full_name = data.full_name;
     try {
-      const { data: dbRows } = await supabase
-        .from("phone_verifications" as unknown as "orders")
-        .select("*")
-        .eq("phone", phone)
-        .eq("purpose", data.purpose)
-        .is("verified_at", null)
-        .order("created_at", { ascending: false })
-        .limit(1);
-
-      if (dbRows && dbRows[0]) {
-        const row = dbRows[0] as unknown as {
-          id: string;
-          otp_hash: string;
-          attempts: number;
-          expires_at: string;
-          verified_at: string | null;
-        };
-        matchedRecord = {
-          id: row.id,
-          otpHash: row.otp_hash,
-          attempts: row.attempts,
-          expiresAt: new Date(row.expires_at).getTime(),
-          verifiedAt: row.verified_at ? new Date(row.verified_at).getTime() : null,
-          isDb: true,
-        };
+      const { error: profErr } = await supabase
+        .from("profiles")
+        .upsert({ ...profilePatch, phone_verified: true, phone_verified_at: verifiedIso } as never);
+      if (profErr) {
+        await supabase.from("profiles").upsert(profilePatch as never);
       }
     } catch {
-      // Fall through to memory store
+      // Fallback gracefully
     }
+  }
 
-    if (!matchedRecord) {
-      const fallback = getActiveFallbackVerification(phone, data.purpose);
-      if (fallback) {
-        matchedRecord = {
-          id: fallback.id,
-          otpHash: fallback.otpHash,
-          attempts: fallback.attempts,
-          expiresAt: fallback.expiresAt,
-          verifiedAt: fallback.verifiedAt,
-          isDb: false,
-        };
-      }
-    }
+  // Mint one-time magiclink token_hash so client calls verifyOtp and receives a live JWT session
+  const { data: linkData, error: linkErr } = await supabase.auth.admin.generateLink({
+    type: "magiclink",
+    email: loginEmail!,
+  });
+  if (linkErr || !linkData?.properties?.hashed_token) {
+    throw new Error(linkErr?.message || "Could not start signed-in session for this mobile number.");
+  }
 
-    if (!matchedRecord) {
-      throw new Error("No active OTP request found for this number. Please request a new OTP code.");
-    }
+  await logSecurityEvent(supabase, {
+    eventType: "otp.verified",
+    actorId: userId,
+    phone,
+    metadata: { purpose: data.purpose },
+  });
 
-    // Check already verified
-    if (matchedRecord.verifiedAt) {
-      throw new Error("This verification code has already been consumed. Please request a fresh OTP.");
-    }
-
-    // Check expiry
-    if (now > matchedRecord.expiresAt) {
-      throw new Error("This OTP has expired (5 minute limit). Please request a new code.");
-    }
-
-    // Check max attempts
-    if (matchedRecord.attempts >= MAX_VERIFICATION_ATTEMPTS) {
-      throw new Error("Maximum attempts exceeded. This OTP has been invalidated for security. Please request a new one.");
-    }
-
-    // Verify hash in constant time
-    const isCorrect = verifyOtpHash(phone, data.otp, matchedRecord.otpHash);
-
-    if (!isCorrect) {
-      const nextAttempts = matchedRecord.attempts + 1;
-      // Increment attempt counter in DB / memory
-      if (matchedRecord.isDb) {
-        await supabase
-          .from("phone_verifications" as unknown as "orders")
-          .update({ attempts: nextAttempts } as never)
-          .eq("id", matchedRecord.id);
-      }
-      const memRecord = getActiveFallbackVerification(phone, data.purpose);
-      if (memRecord) {
-        memRecord.attempts = nextAttempts;
-        saveFallbackVerification(memRecord);
-      }
-
-      await logSecurityEvent(supabase, {
-        eventType: "otp.failed",
-        severity: "warning",
-        phone,
-        metadata: { attempts: nextAttempts, purpose: data.purpose },
-      });
-
-      const remaining = MAX_VERIFICATION_ATTEMPTS - nextAttempts;
-      if (remaining <= 0) {
-        throw new Error("Incorrect OTP code. Maximum attempts reached. This code is now void.");
-      }
-      throw new Error(`Incorrect OTP code. ${remaining} attempt(s) remaining.`);
-    }
-
-    // Mark verified
-    const verifiedIso = new Date().toISOString();
-    if (matchedRecord.isDb) {
-      await supabase
-        .from("phone_verifications" as unknown as "orders")
-        .update({ verified_at: verifiedIso } as never)
-        .eq("id", matchedRecord.id);
-    }
-    const memRecord = getActiveFallbackVerification(phone, data.purpose);
-    if (memRecord) {
-      memRecord.verifiedAt = now;
-      saveFallbackVerification(memRecord);
-    }
-
-    // Account creation / linking via Supabase Admin
-    let userId: string | null = null;
-    let userEmail: string | null = null;
-
-    try {
-      // 1. Check if user already exists with this phone in auth.users
-      const { data: userList } = await supabase.auth.admin.listUsers();
-      const existingUser = (userList?.users || []).find((u) => u.phone === phone);
-
-      if (existingUser) {
-        userId = existingUser.id;
-        userEmail = existingUser.email || null;
-      } else {
-        // Create new account bound to phone number
-        const passwordToUse = data.password || `SH_${phone.replace(/\D/g, "")}!Secure2026`;
-        const { data: newUser, error: createErr } = await supabase.auth.admin.createUser({
-          phone,
-          phone_confirm: true,
-          password: passwordToUse,
-          user_metadata: {
-            full_name: data.full_name || "Customer",
-            phone_verified: true,
-            auth_provider: "phone_otp",
-          },
-        });
-
-        if (createErr) {
-          // If phone auth is disabled in Supabase, create pseudo-email account or update profile
-          console.warn("[Auth Admin] Direct phone creation note:", createErr.message);
-        } else if (newUser?.user) {
-          userId = newUser.user.id;
-        }
-      }
-    } catch (authErr) {
-      console.warn("[Auth Admin] User account creation error:", authErr);
-    }
-
-    // Update public.profiles table
-    if (userId) {
-      try {
-        await supabase
-          .from("profiles")
-          .update({
-            phone,
-            phone_verified: true,
-            phone_verified_at: verifiedIso,
-            full_name: data.full_name || undefined,
-          } as never)
-          .eq("id", userId);
-      } catch {
-        // Fallback gracefully
-      }
-    }
-
-    await logSecurityEvent(supabase, {
-      eventType: "otp.verified",
-      actorId: userId,
-      phone,
-      metadata: { purpose: data.purpose },
-    });
-
-    return {
-      ok: true,
-      phone,
-      userId,
-      email: userEmail,
-      message: "Mobile number verified successfully.",
-    };
+  return {
+    ok: true,
+    phone,
+    userId,
+    email: loginEmail,
+    loginEmail,
+    tokenHash: linkData.properties.hashed_token,
+    message: "Mobile number verified successfully.",
+  };
 }
 
 export const verifyMobileSignupOtp = createServerFn({ method: "POST" })
@@ -568,138 +649,18 @@ export const verifyCodPhoneOtp = createServerFn({ method: "POST" })
     if (!norm.valid) throw new Error("Invalid mobile number format.");
     const phone = norm.phone;
 
-    const now = Date.now();
-    let record: {
-      id: string;
-      otpHash: string;
-      attempts: number;
-      expiresAt: number;
-      verifiedAt: number | null;
-      isDb: boolean;
-      challengeNonce?: string;
-    } | null = null;
-
-    try {
-      const { data: dbRows } = await supabase
-        .from("phone_verifications" as unknown as "orders")
-        .select("*")
-        .eq("phone", phone)
-        .eq("purpose", "cod_order")
-        .is("verified_at", null)
-        .order("created_at", { ascending: false })
-        .limit(1);
-
-      if (dbRows && dbRows[0]) {
-        const row = dbRows[0] as unknown as {
-          id: string;
-          otp_hash: string;
-          attempts: number;
-          expires_at: string;
-          verified_at: string | null;
-        };
-        record = {
-          id: row.id,
-          otpHash: row.otp_hash,
-          attempts: row.attempts,
-          expiresAt: new Date(row.expires_at).getTime(),
-          verifiedAt: row.verified_at ? new Date(row.verified_at).getTime() : null,
-          isDb: true,
-        };
-      }
-    } catch {
-      // Fall through
-    }
-
-    if (!record) {
-      const fallback = getActiveFallbackVerification(phone, "cod_order");
-      if (fallback) {
-        record = {
-          id: fallback.id,
-          otpHash: fallback.otpHash,
-          attempts: fallback.attempts,
-          expiresAt: fallback.expiresAt,
-          verifiedAt: fallback.verifiedAt,
-          isDb: false,
-        };
-      }
-    }
-
-    if (!record && data.challengeToken) {
-      const parsedChallenge = verifyOtpChallengeToken(data.challengeToken, phone, "cod_order");
-      if (parsedChallenge.valid && parsedChallenge.otpHash && parsedChallenge.expiresAt) {
-        if (isNonceConsumed(parsedChallenge.nonce)) {
-          throw new Error("This OTP has already been verified.");
-        }
-        record = {
-          id: `token_${parsedChallenge.nonce || Date.now()}`,
-          otpHash: parsedChallenge.otpHash,
-          attempts: 0,
-          expiresAt: parsedChallenge.expiresAt,
-          verifiedAt: null,
-          isDb: false,
-          challengeNonce: parsedChallenge.nonce,
-        };
-      }
-    }
-
-    if (!record) {
-      throw new Error("No active OTP request found for this phone number. Please click 'Send OTP'.");
-    }
-
-    if (record.verifiedAt) {
-      throw new Error("This OTP has already been verified.");
-    }
-
-    if (now > record.expiresAt) {
-      throw new Error("OTP has expired. Please request a fresh code.");
-    }
-
-    if (record.attempts >= MAX_VERIFICATION_ATTEMPTS) {
-      throw new Error("Too many incorrect attempts. Please request a new OTP code.");
-    }
-
-    const isCorrect = verifyOtpHash(phone, data.otp, record.otpHash);
-    if (!isCorrect) {
-      const nextAttempts = record.attempts + 1;
-      if (record.isDb) {
-        await supabase
-          .from("phone_verifications" as unknown as "orders")
-          .update({ attempts: nextAttempts } as never)
-          .eq("id", record.id);
-      }
-      const mem = getActiveFallbackVerification(phone, "cod_order");
-      if (mem) {
-        mem.attempts = nextAttempts;
-        saveFallbackVerification(mem);
-      }
-
-      const rem = MAX_VERIFICATION_ATTEMPTS - nextAttempts;
-      if (rem <= 0) throw new Error("Incorrect OTP. Maximum attempts reached. Please request a new code.");
-      throw new Error(`Incorrect OTP code. ${rem} attempt(s) remaining.`);
-    }
-
-    // Mark verified
-    const verifiedIso = new Date().toISOString();
-    if (record.isDb) {
-      await supabase
-        .from("phone_verifications" as unknown as "orders")
-        .update({ verified_at: verifiedIso } as never)
-        .eq("id", record.id);
-    }
-    const mem = getActiveFallbackVerification(phone, "cod_order");
-    if (mem) {
-      mem.verifiedAt = now;
-      saveFallbackVerification(mem);
-    }
-    if (record.challengeNonce) {
-      markNonceConsumed(record.challengeNonce);
-    }
+    const { verifiedIso } = await verifySubmittedOtpRecord(
+      phone,
+      data.otp,
+      "cod_order",
+      data.challengeToken,
+    );
 
     // Mark user profile phone as verified in database if userId exists
     const userId = (context as unknown as { userId?: string } | undefined)?.userId;
     if (userId) {
       try {
-        await supabase
+        const { error: profErr } = await supabase
           .from("profiles")
           .update({
             phone,
@@ -707,6 +668,9 @@ export const verifyCodPhoneOtp = createServerFn({ method: "POST" })
             phone_verified_at: verifiedIso,
           } as never)
           .eq("id", userId);
+        if (profErr) {
+          await supabase.from("profiles").update({ phone } as never).eq("id", userId);
+        }
       } catch {
         // Profile update fallback
       }

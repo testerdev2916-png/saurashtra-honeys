@@ -5,6 +5,7 @@ import { SiteLayout, SectionEyebrow } from "@/components/site/Layout";
 import { supabase } from "@/integrations/supabase/client";
 import { safeRedirectPath, getURL, createOAuthIntent } from "@/lib/oauth-flow";
 import { useAuth } from "@/lib/auth";
+import { useCart } from "@/lib/cart";
 import {
   requestMobileSignupOtp,
   verifyMobileSignupOtp,
@@ -41,7 +42,9 @@ const signinSchema = z.object({
 
 function AuthPage() {
   const { user, loading } = useAuth();
+  const { items } = useCart();
   const navigate = useNavigate();
+  const postAuthFallback = items.length > 0 ? "/checkout" : "/account";
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   const [authMethod, setAuthMethod] = useState<"email" | "phone">("email");
   const [form, setForm] = useState({ email: "", password: "", full_name: "" });
@@ -123,7 +126,7 @@ function AuthPage() {
 
         toast.success(mode === "signup" ? "Account created and verified!" : "Signed in successfully!");
         const searchParams = new URLSearchParams(window.location.search);
-        const intended = safeRedirectPath(searchParams.get("redirect") || "/account");
+        const intended = safeRedirectPath(searchParams.get("redirect"), postAuthFallback);
         navigate({ to: intended as never });
       } else {
         toast.error("Verification failed. Please request a new code.");
@@ -139,6 +142,7 @@ function AuthPage() {
   const reqMobileOtpFn = useServerFn(requestMobileSignupOtp);
   const verMobileOtpFn = useServerFn(verifyMobileSignupOtp);
   const [phoneForm, setPhoneForm] = useState({ phone: "", otp: "", full_name: "" });
+  const [phoneChallengeToken, setPhoneChallengeToken] = useState<string | null>(null);
   const [phoneOtpSent, setPhoneOtpSent] = useState(false);
   const [phoneCooldown, setPhoneCooldown] = useState(0);
 
@@ -159,7 +163,8 @@ function AuthPage() {
       const res = await reqMobileOtpFn({
         data: { phone: phoneForm.phone.trim(), purpose: mode === "signup" ? "signup" : "login" },
       });
-      toast.success(`Verification code sent to ${res.phone}`);
+      setPhoneChallengeToken((res as { challengeToken?: string }).challengeToken ?? null);
+      toast.success(`Verification code sent to ${res.phone} on WhatsApp`);
       setPhoneOtpSent(true);
       setPhoneCooldown(res.cooldownSeconds || 60);
     } catch (err) {
@@ -177,17 +182,28 @@ function AuthPage() {
     }
     setBusy(true);
     try {
-      await verMobileOtpFn({
+      const res = (await verMobileOtpFn({
         data: {
           phone: phoneForm.phone.trim(),
           otp: phoneForm.otp.trim(),
           full_name: phoneForm.full_name.trim() || undefined,
           purpose: mode === "signup" ? "signup" : "login",
+          challengeToken: phoneChallengeToken ?? undefined,
         },
-      });
-      toast.success("Mobile number verified successfully!");
+      })) as { ok: boolean; tokenHash?: string; loginEmail?: string };
+
+      if (res.tokenHash) {
+        const { error: sessionErr } = await supabase.auth.verifyOtp({
+          token_hash: res.tokenHash,
+          type: "magiclink",
+        });
+        if (sessionErr) throw sessionErr;
+      }
+
+      toast.success("Mobile number verified and signed in!");
       const intended = safeRedirectPath(
-        new URLSearchParams(window.location.search).get("redirect") || "/account",
+        new URLSearchParams(window.location.search).get("redirect"),
+        postAuthFallback,
       );
       navigate({ to: intended as never });
     } catch (err) {
@@ -201,10 +217,11 @@ function AuthPage() {
     if (!loading && user) {
       const redirect = safeRedirectPath(
         new URLSearchParams(window.location.search).get("redirect"),
+        postAuthFallback,
       );
       navigate({ to: redirect as never });
     }
-  }, [user, loading, navigate]);
+  }, [user, loading, navigate, postAuthFallback]);
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -217,7 +234,7 @@ function AuthPage() {
           return;
         }
         const searchParams = new URLSearchParams(window.location.search);
-        const intended = safeRedirectPath(searchParams.get("redirect") || "/account");
+        const intended = safeRedirectPath(searchParams.get("redirect"), postAuthFallback);
         const callbackUrl = `${window.location.origin}/auth/callback?redirect=${encodeURIComponent(intended)}`;
         const { data: signUpData, error } = await supabase.auth.signUp({
           email: p.data.email,
@@ -306,7 +323,7 @@ function AuthPage() {
 
     try {
       const searchParams = new URLSearchParams(window.location.search);
-      const intended = searchParams.get("redirect") || "/";
+      const intended = safeRedirectPath(searchParams.get("redirect"), postAuthFallback);
 
       // Store intent securely in session storage to avoid Supabase exact-match whitelist rejections
       createOAuthIntent(intended);
@@ -570,8 +587,7 @@ function AuthPage() {
               <>
                 {mode === "signup" && (
                   <input
-                    required
-                    placeholder="Full name *"
+                    placeholder="Full name (optional)"
                     value={phoneForm.full_name}
                     onChange={(e) => setPhoneForm({ ...phoneForm, full_name: e.target.value })}
                     className="w-full bg-background border border-border rounded-lg px-4 py-3 text-sm focus:outline-none focus:border-gold-deep"
@@ -582,7 +598,7 @@ function AuthPage() {
                     required
                     type="tel"
                     autoComplete="tel"
-                    placeholder="Mobile number (e.g. +91 9876543210)"
+                    placeholder="WhatsApp / Mobile number (e.g. 9876543210)"
                     value={phoneForm.phone}
                     onChange={(e) => setPhoneForm({ ...phoneForm, phone: e.target.value })}
                     className="w-full bg-background border border-border rounded-lg px-4 py-3 text-sm focus:outline-none focus:border-gold-deep"
@@ -593,7 +609,7 @@ function AuthPage() {
                   disabled={busy}
                   className="w-full bg-forest-dark text-cream rounded-lg py-3 text-xs font-bold tracking-widest hover:bg-forest disabled:opacity-60 transition-colors"
                 >
-                  {busy ? "SENDING OTP…" : "SEND VERIFICATION CODE"}
+                  {busy ? "SENDING WHATSAPP OTP…" : "SEND WHATSAPP OTP"}
                 </button>
               </>
             ) : (
@@ -659,7 +675,11 @@ function AuthPage() {
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
           <button
             className="text-xs text-muted-foreground hover:text-gold-deep"
-            onClick={() => setMode(mode === "signin" ? "signup" : "signin")}
+            onClick={() => {
+              setMode(mode === "signin" ? "signup" : "signin");
+              setPhoneOtpSent(false);
+              setPhoneChallengeToken(null);
+            }}
           >
             {mode === "signin"
               ? "New here? Create an account →"

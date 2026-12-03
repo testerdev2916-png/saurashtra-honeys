@@ -28,7 +28,19 @@ function AuthCallback() {
       }
     }
 
-    intended = intended || "/";
+    if (!intended || intended === "/") {
+      try {
+        const rawCart = window.localStorage.getItem("sh_cart_v1");
+        const parsedCart = rawCart ? JSON.parse(rawCart) : [];
+        if (Array.isArray(parsedCart) && parsedCart.length > 0) {
+          intended = "/checkout";
+        }
+      } catch {
+        // ignore storage error
+      }
+    }
+
+    intended = intended || "/account";
 
     const go = async (sessionUser?: any) => {
       if (cancelled) return;

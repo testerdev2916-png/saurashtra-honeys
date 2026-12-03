@@ -28,15 +28,18 @@ function randomId() {
   return `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
 }
 
-export function safeRedirectPath(path: string | null | undefined): string {
-  if (!path) return "/account";
-  if (!path.startsWith("/") || path.startsWith("//")) return "/account";
+export function safeRedirectPath(
+  path: string | null | undefined,
+  fallback = "/account",
+): string {
+  if (!path) return fallback;
+  if (!path.startsWith("/") || path.startsWith("//")) return fallback;
   try {
     const parsed = new URL(path, "https://saurashtra-honey.local");
-    if (parsed.origin !== "https://saurashtra-honey.local") return "/account";
+    if (parsed.origin !== "https://saurashtra-honey.local") return fallback;
     return `${parsed.pathname}${parsed.search}${parsed.hash}`;
   } catch {
-    return "/account";
+    return fallback;
   }
 }
 

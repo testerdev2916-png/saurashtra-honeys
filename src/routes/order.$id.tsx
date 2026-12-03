@@ -17,11 +17,13 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import {
+  ArrowRight,
   CheckCircle2,
   Clock,
   MapPin,
   Package,
   Printer,
+  ShoppingBag,
   Truck,
   ShieldAlert,
   XCircle,
@@ -262,6 +264,50 @@ function OrderDetail() {
         )}
 
         {!cancelled && (
+          <div className="mt-6 rounded-2xl md:rounded-3xl bg-cream border border-gold-deep/30 p-6 md:p-7 shadow-sm print:hidden">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+              <div className="size-12 rounded-2xl bg-forest-dark text-cream flex items-center justify-center shrink-0 shadow-xs">
+                <CheckCircle2 className="size-6 text-gold" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="text-[10px] font-bold tracking-[0.2em] uppercase text-gold-deep">
+                  Order Confirmed • Pure &amp; Traceable
+                </div>
+                <h2 className="mt-1 font-serif text-2xl md:text-3xl text-forest-dark leading-snug">
+                  Thank you for your purchase
+                  {order.full_name ? `, ${order.full_name.trim().split(/\s+/)[0]}` : ""}!
+                </h2>
+                <p className="mt-1.5 text-sm text-muted-foreground leading-relaxed max-w-2xl">
+                  From our wildflower apiaries in Saurashtra straight to your table — we&apos;re
+                  freshly packing your pure, lab-tested honey jar with care and will keep you
+                  updated every step of the way.
+                </p>
+              </div>
+            </div>
+            <div className="mt-5 pt-4 border-t border-border/70 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-muted-foreground">
+                Order{" "}
+                <span className="font-semibold text-forest-dark">
+                  #{order.order_number ?? order.id.slice(0, 8)}
+                </span>
+                {order.email && !order.email.endsWith("@phone.saurashtrahoney.com")
+                  ? ` • Confirmation sent to ${order.email}`
+                  : order.phone
+                    ? ` • Confirmation for ${order.phone}`
+                    : ""}
+              </div>
+              <Link
+                to="/shop"
+                className="inline-flex items-center gap-2 bg-forest-dark text-cream rounded-lg px-5 py-2.5 text-xs font-bold tracking-widest hover:bg-burnt-orange transition-colors shadow-xs"
+              >
+                <ShoppingBag className="size-3.5" /> CONTINUE SHOPPING
+                <ArrowRight className="size-3.5" />
+              </Link>
+            </div>
+          </div>
+        )}
+
+        {!cancelled && (
           <div className="mt-6 bg-cream rounded-2xl p-5 print:hidden">
             <div className="text-[10px] font-bold tracking-widest text-forest-dark uppercase mb-4">
               Status
@@ -378,8 +424,12 @@ function OrderDetail() {
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
                 {order.phone}
-                <br />
-                {order.email}
+                {order.email && !order.email.endsWith("@phone.saurashtrahoney.com") && (
+                  <>
+                    <br />
+                    {order.email}
+                  </>
+                )}
               </p>
             </div>
             {order.timeline?.length > 0 && (
@@ -402,6 +452,23 @@ function OrderDetail() {
               </div>
             )}
           </div>
+        </div>
+
+        <div className="mt-8 flex flex-wrap items-center justify-center gap-3 print:hidden">
+          <Link
+            to="/shop"
+            className="inline-flex items-center gap-2 bg-forest-dark text-cream rounded-lg px-6 py-3 text-xs font-bold tracking-widest hover:bg-burnt-orange transition-colors shadow-sm"
+          >
+            <ShoppingBag className="size-4" /> CONTINUE SHOPPING
+            <ArrowRight className="size-4" />
+          </Link>
+          <Link
+            to="/account"
+            search={{ tab: "orders" } as never}
+            className="inline-flex items-center gap-2 border border-border rounded-lg px-5 py-3 text-xs font-bold tracking-widest text-forest-dark hover:bg-cream transition-colors"
+          >
+            VIEW ALL ORDERS
+          </Link>
         </div>
 
         {/* Cancellation Confirmation Dialog */}
