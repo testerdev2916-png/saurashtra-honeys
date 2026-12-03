@@ -70,6 +70,16 @@ const PAGE_OPTIONS = [
   { value: "contact", label: "Contact (1920×600)" },
 ];
 
+const BANNER_LINK_PRESETS = [
+  { value: "/shop", label: "Shop All Honey (/shop)" },
+  { value: "/our-story", label: "Our Story (/our-story)" },
+  { value: "/journal", label: "Journal / Blog (/journal)" },
+  { value: "/bulk-gifting", label: "Bulk & Corporate Gifting (/bulk-gifting)" },
+  { value: "/contact", label: "Contact Us (/contact)" },
+  { value: "/track-order", label: "Track Order (/track-order)" },
+  { value: "/", label: "Home Page (/)" },
+];
+
 function HeroPage() {
   const list = useServerFn(listAdminSlides);
   const del = useServerFn(deleteSlide);
@@ -344,6 +354,45 @@ function Editor({
                 />
               </Field>
 
+              <div className="md:col-span-2 pt-2 border-t border-border">
+                <Field label="Banner Click Link (Where customers go when they tap this banner)">
+                  <div className="grid sm:grid-cols-2 gap-2">
+                    <select
+                      value={
+                        BANNER_LINK_PRESETS.some((p) => p.value === (f.cta_href || "/shop"))
+                          ? f.cta_href || "/shop"
+                          : "__custom__"
+                      }
+                      onChange={(e) => {
+                        if (e.target.value !== "__custom__") {
+                          setF({ ...f, cta_href: e.target.value });
+                        }
+                      }}
+                      className={inp}
+                    >
+                      {BANNER_LINK_PRESETS.map((p) => (
+                        <option key={p.value} value={p.value}>
+                          {p.label}
+                        </option>
+                      ))}
+                      <option value="__custom__">Custom Page / Product URL…</option>
+                    </select>
+                    <input
+                      type="text"
+                      value={f.cta_href ?? ""}
+                      onChange={(e) => setF({ ...f, cta_href: e.target.value })}
+                      placeholder="/shop or /product/wild-forest-honey"
+                      className={inp}
+                    />
+                  </div>
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    Choose a page from the dropdown or enter any product/category link (e.g.{" "}
+                    <span className="font-mono">/product/multiflora-honey</span> or{" "}
+                    <span className="font-mono">/shop</span>).
+                  </p>
+                </Field>
+              </div>
+
               {/* Desktop Image URL */}
               <div className="md:col-span-2 pt-2 border-t border-border">
                 <Field label="Desktop Banner Image URL * (Required)">
@@ -521,7 +570,7 @@ function Editor({
                         image_url: hasValidHttpsUrl ? finalImageUrl : null,
                         mobile_image_url: finalMobileUrl,
                         cta_label: f.cta_label || null,
-                        cta_href: f.cta_href || "/shop",
+                        cta_href: f.cta_href?.trim() || "/shop",
                         sort_order: Number(f.sort_order ?? 0),
                         active: !!f.active,
                       } as never,
@@ -591,8 +640,12 @@ function Editor({
               </div>
             </div>
 
-            <div className="mt-4 text-center text-xs text-muted-foreground">
-              Images will scale responsively on actual devices.
+            <div className="mt-4 text-center text-xs text-muted-foreground space-y-1">
+              <div>Images will scale responsively on actual devices.</div>
+              <div className="text-[11px] text-forest-dark font-medium">
+                Click link:{" "}
+                <span className="font-mono text-brand-orange">{f.cta_href?.trim() || "/shop"}</span>
+              </div>
             </div>
           </Card>
         </div>

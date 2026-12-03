@@ -827,13 +827,13 @@ function Checkout() {
                         <CheckCircle2 className="size-3" /> Phone Verified
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-burnt-orange bg-burnt-orange/10 px-2 py-0.5 rounded">
-                        <Phone className="size-3" /> OTP Required
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-800 bg-emerald-100/80 px-2 py-0.5 rounded">
+                        <Phone className="size-3" /> WhatsApp OTP
                       </span>
                     )}
                   </div>
                   <div className="text-xs text-muted-foreground mt-0.5">
-                    Pay when you receive. Verified mobile number required to prevent fake bookings.
+                    Pay at your doorstep. Instant WhatsApp confirmation unlocks priority dispatch.
                   </div>
                 </div>
               </label>
@@ -975,11 +975,11 @@ function Checkout() {
               <Phone className="size-6" />
             </div>
             <h3 className="font-serif text-2xl font-bold text-center text-espresso">
-              Verify Mobile Number
+              Check Your WhatsApp for OTP
             </h3>
             <p className="mt-2 text-xs text-center text-muted-foreground leading-relaxed">
-              To prevent fake orders and confirm your Cash on Delivery booking, we sent a 6-digit code
-              to <b className="text-espresso">{form.phone}</b>.
+              Please check your WhatsApp on <b className="text-espresso">{form.phone}</b> — we&apos;ve
+              sent a 6-digit code to reserve your fresh Saurashtra Honey jar for priority dispatch.
             </p>
 
             <div className="mt-6 space-y-4">
@@ -1005,7 +1005,7 @@ function Checkout() {
                 onClick={handleVerifyAndCompleteCod}
                 className="w-full bg-espresso text-cream font-bold text-xs tracking-widest py-3.5 rounded-xl hover:bg-burnt-orange transition-colors disabled:opacity-60 shadow-sm"
               >
-                {verifyingOtp ? "VERIFYING OTP…" : "VERIFY & PLACE COD ORDER"}
+                {verifyingOtp ? "CONFIRMING ORDER…" : "CONFIRM & PLACE COD ORDER"}
               </button>
 
               <div className="flex items-center justify-between text-xs text-muted-foreground pt-1">

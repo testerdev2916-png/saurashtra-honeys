@@ -74,13 +74,11 @@ export function ShopHeroSlider({ initialSlides }: { initialSlides?: HeroSlide[] 
     >
       <div className="overflow-hidden w-full" ref={emblaRef}>
         <div className="flex touch-pan-y">
-          {slides.map((s, idx) => (
-            <div
-              key={idx}
-              className="relative flex-none w-full aspect-[4/5] md:aspect-[16/5] min-w-0"
-              role="group"
-              aria-roledescription="slide"
-            >
+          {slides.map((s, idx) => {
+            const targetHref = (s.ctaTo || "/shop").trim() || "/shop";
+            const isExternal = /^https?:\/\//i.test(targetHref);
+            const hasQueryOrHash = targetHref.includes("?") || targetHref.includes("#");
+            const pic = (
               <picture className="w-full h-full block">
                 {s.mobileImage && (
                   <source
@@ -99,8 +97,37 @@ export function ShopHeroSlider({ initialSlides }: { initialSlides?: HeroSlide[] 
                   fetchpriority={idx === 0 ? "high" : "auto"}
                 />
               </picture>
-            </div>
-          ))}
+            );
+
+            return (
+              <div
+                key={idx}
+                className="relative flex-none w-full aspect-[4/5] md:aspect-[16/5] min-w-0"
+                role="group"
+                aria-roledescription="slide"
+              >
+                {isExternal || hasQueryOrHash ? (
+                  <a
+                    href={targetHref}
+                    target={isExternal ? "_blank" : undefined}
+                    rel={isExternal ? "noopener noreferrer" : undefined}
+                    className="block w-full h-full cursor-pointer"
+                    aria-label={`Go to ${targetHref}`}
+                  >
+                    {pic}
+                  </a>
+                ) : (
+                  <Link
+                    to={targetHref}
+                    className="block w-full h-full cursor-pointer"
+                    aria-label={`Go to ${targetHref}`}
+                  >
+                    {pic}
+                  </Link>
+                )}
+              </div>
+            );
+          })}
         </div>
       </div>
 

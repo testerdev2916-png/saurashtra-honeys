@@ -149,19 +149,20 @@ export function HeroSlider({
               aria-hidden={!isActive}
               className={`absolute inset-0 w-full h-full ${transitionCls} ${offset} ${zIndex} ${visibility}`}
             >
-              <Link
-                to={s.ctaTo || "/"}
-                params={s.ctaParams as never}
-                tabIndex={isActive ? 0 : -1}
-                className="absolute inset-0 z-0 block cursor-pointer"
-                aria-label={`Go to ${s.ctaTo || "/"}`}
-              >
-                {loaded.has(idx) && (
+              {(() => {
+                const targetHref = (s.ctaTo || "/").trim() || "/";
+                const isExternal = /^https?:\/\//i.test(targetHref);
+                const hasQueryOrHash = targetHref.includes("?") || targetHref.includes("#");
+                const pictureEl = loaded.has(idx) ? (
                   <picture className="w-full h-full block">
                     <source
                       key={`mob-${s.updatedAt || s.mobileImage || s.image}`}
                       media="(max-width: 767px)"
-                      srcSet={optimizeImage(s.mobileImage || s.image, { width: 1080, quality: 90, format: "auto" })}
+                      srcSet={optimizeImage(s.mobileImage || s.image, {
+                        width: 1080,
+                        quality: 90,
+                        format: "auto",
+                      })}
                       // @ts-ignore: fetchpriority is valid in newer React versions
                       fetchpriority={idx === 0 ? "high" : "auto"}
                     />
@@ -177,8 +178,35 @@ export function HeroSlider({
                       fetchpriority={idx === 0 ? "high" : "auto"}
                     />
                   </picture>
-                )}
-              </Link>
+                ) : null;
+
+                if (isExternal || hasQueryOrHash) {
+                  return (
+                    <a
+                      href={targetHref}
+                      target={isExternal ? "_blank" : undefined}
+                      rel={isExternal ? "noopener noreferrer" : undefined}
+                      tabIndex={isActive ? 0 : -1}
+                      className="absolute inset-0 z-0 block cursor-pointer"
+                      aria-label={`Go to ${targetHref}`}
+                    >
+                      {pictureEl}
+                    </a>
+                  );
+                }
+
+                return (
+                  <Link
+                    to={targetHref}
+                    params={s.ctaParams as never}
+                    tabIndex={isActive ? 0 : -1}
+                    className="absolute inset-0 z-0 block cursor-pointer"
+                    aria-label={`Go to ${targetHref}`}
+                  >
+                    {pictureEl}
+                  </Link>
+                );
+              })()}
             </div>
           );
         })}
