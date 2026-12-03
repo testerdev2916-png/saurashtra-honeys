@@ -414,6 +414,52 @@ export async function insertOrderRow(
         .eq("id", coupon.id);
   }
 
+  // Auto-save shipping address to customer's saved addresses book (once per unique address)
+  if (userId) {
+    try {
+      const cleanLine1 = data.shipping.line1.trim();
+      const cleanPin = data.shipping.pincode.trim();
+      const { data: existingAddrs } = await supabase
+        .from("addresses")
+        .select("id, line1, pincode")
+        .eq("user_id", userId);
+
+      const alreadySaved = (existingAddrs || []).some(
+        (a) =>
+          a.pincode.trim() === cleanPin &&
+          a.line1.trim().toLowerCase() === cleanLine1.toLowerCase(),
+      );
+
+      if (!alreadySaved) {
+        await supabase.from("addresses").insert({
+          user_id: userId,
+          label: !existingAddrs || existingAddrs.length === 0 ? "Home" : "Saved Address",
+          full_name: data.full_name,
+          phone: data.phone,
+          line1: cleanLine1,
+          line2: data.shipping.line2?.trim() || null,
+          city: data.shipping.city.trim(),
+          state: data.shipping.state.trim(),
+          pincode: cleanPin,
+          country: data.shipping.country?.trim() || "India",
+          is_default: !existingAddrs || existingAddrs.length === 0,
+        });
+      }
+
+      // Also persist full_name and phone on user profile if not already saved
+      await supabase
+        .from("profiles")
+        .update({
+          full_name: data.full_name,
+          phone: data.phone,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", userId);
+    } catch (addrErr) {
+      console.warn("[Orders] Non-fatal address auto-save note:", addrErr);
+    }
+  }
+
   // Customer notification for signed-in users
   await supabaseClient.from("notifications").insert({
     user_id: userId,

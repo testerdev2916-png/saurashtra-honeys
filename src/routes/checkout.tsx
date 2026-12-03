@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate, Link } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { SiteLayout, SectionEyebrow } from "@/components/site/Layout";
 import { useCart } from "@/lib/cart";
@@ -7,8 +7,22 @@ import { useAuth } from "@/lib/auth";
 import { supabase } from "@/integrations/supabase/client";
 import { createOrder, verifyRazorpay } from "@/lib/orders.functions";
 import { requestCodPhoneOtp, verifyCodPhoneOtp, getCodVerificationRequirement } from "@/lib/auth-otp.functions";
+import { lookupPincode } from "@/lib/pincode.functions";
 import { toast } from "sonner";
-import { CreditCard, Truck, ShieldCheck, Package, UserCheck, Lock, Phone, CheckCircle2, ShieldAlert } from "lucide-react";
+import {
+  CreditCard,
+  Truck,
+  ShieldCheck,
+  Package,
+  UserCheck,
+  Lock,
+  Phone,
+  CheckCircle2,
+  ShieldAlert,
+  Loader2,
+  MapPin,
+  Plus,
+} from "lucide-react";
 
 export const Route = createFileRoute("/checkout")({
   head: () => ({
@@ -67,9 +81,13 @@ function Checkout() {
   const requestCodOtpFn = useServerFn(requestCodPhoneOtp);
   const verifyCodOtpFn = useServerFn(verifyCodPhoneOtp);
   const getCodReqFn = useServerFn(getCodVerificationRequirement);
+  const lookupPincodeFn = useServerFn(lookupPincode);
   const [codOtpRequired, setCodOtpRequired] = useState(false);
   const [addresses, setAddresses] = useState<SavedAddress[]>([]);
   const [selected, setSelected] = useState<string>("");
+  const [pincodeLoading, setPincodeLoading] = useState(false);
+  const [pincodeHint, setPincodeHint] = useState<string | null>(null);
+  const lastLookedUpPinRef = useRef<string>("");
   const [form, setForm] = useState({
     full_name: "",
     email: "",
@@ -135,38 +153,83 @@ function Checkout() {
     );
   }, [items, subtotal, beganCheckout]);
 
-  // Prefill verified account email and existing profile information
+  // Prefill verified account email, profile, saved addresses, or recent draft/order address
   useEffect(() => {
     if (!user) return;
     (async () => {
-      const [{ data: addrs }, { data: profile }] = await Promise.all([
+      const [{ data: addrs }, { data: profile }, { data: lastOrder }] = await Promise.all([
         supabase
           .from("addresses")
           .select("*")
           .eq("user_id", user.id)
+          .order("is_default", { ascending: false })
           .order("created_at", { ascending: false }),
         supabase
           .from("profiles")
           .select("full_name, phone")
           .eq("id", user.id)
           .maybeSingle(),
+        supabase
+          .from("orders")
+          .select("full_name, phone, shipping")
+          .eq("user_id", user.id)
+          .order("created_at", { ascending: false })
+          .limit(1)
+          .maybeSingle(),
       ]);
-      setAddresses((addrs as SavedAddress[]) ?? []);
-      if (addrs && addrs.length > 0) setSelected(addrs[0].id);
+
+      const savedList = (addrs as SavedAddress[]) ?? [];
+      setAddresses(savedList);
+      if (savedList.length > 0) setSelected(savedList[0].id);
 
       const pData = profile as unknown as {
         full_name?: string;
         phone?: string;
       } | null;
 
+      let localDraft: Partial<typeof form> = {};
+      try {
+        const rawDraft = window.localStorage.getItem(`sh_checkout_addr_v1:${user.id}`);
+        if (rawDraft) localDraft = JSON.parse(rawDraft) as Partial<typeof form>;
+      } catch {
+        // ignore storage error
+      }
+
+      const lastShip = (
+        lastOrder as unknown as {
+          full_name?: string;
+          phone?: string;
+          shipping?: { line1?: string; line2?: string; city?: string; state?: string; pincode?: string };
+        } | null
+      )?.shipping;
+
       const metaPhone = (user.user_metadata as { phone?: string } | undefined)?.phone;
       const isSyntheticPhoneEmail = (user.email ?? "").endsWith("@phone.saurashtrahoney.com");
 
+      const fallbackLine1 = savedList.length === 0 ? (localDraft.line1 || lastShip?.line1 || "") : "";
+      const fallbackLine2 = savedList.length === 0 ? (localDraft.line2 || lastShip?.line2 || "") : "";
+      const fallbackCity = savedList.length === 0 ? (localDraft.city || lastShip?.city || "") : "";
+      const fallbackState = savedList.length === 0 ? (localDraft.state || lastShip?.state || "") : "";
+      const fallbackPincode = savedList.length === 0 ? (localDraft.pincode || lastShip?.pincode || "") : "";
+
+      if (fallbackPincode) {
+        lastLookedUpPinRef.current = fallbackPincode;
+      }
+
       setForm((f) => ({
         ...f,
-        email: f.email || (isSyntheticPhoneEmail ? "" : (user.email ?? "")),
-        full_name: f.full_name || pData?.full_name || (user.user_metadata?.full_name ?? ""),
-        phone: f.phone || pData?.phone || metaPhone || "",
+        email: f.email || (isSyntheticPhoneEmail ? (localDraft.email || "") : (user.email ?? "")),
+        full_name:
+          f.full_name ||
+          pData?.full_name ||
+          localDraft.full_name ||
+          (user.user_metadata?.full_name ?? ""),
+        phone: f.phone || pData?.phone || localDraft.phone || metaPhone || "",
+        line1: f.line1 || fallbackLine1,
+        line2: f.line2 || fallbackLine2,
+        city: f.city || fallbackCity,
+        state: f.state || fallbackState,
+        pincode: f.pincode || fallbackPincode,
       }));
     })();
   }, [user]);
@@ -174,7 +237,9 @@ function Checkout() {
   useEffect(() => {
     if (!selected) return;
     const a = addresses.find((x) => x.id === selected);
-    if (a)
+    if (a) {
+      lastLookedUpPinRef.current = a.pincode;
+      setPincodeHint(a.city && a.state ? `${a.city}, ${a.state}` : null);
       setForm((f) => ({
         ...f,
         line1: a.line1,
@@ -184,7 +249,79 @@ function Checkout() {
         pincode: a.pincode,
         phone: a.phone ?? f.phone,
       }));
+    }
   }, [selected, addresses]);
+
+  // Persist entered address locally so customer never has to re-type across sessions
+  useEffect(() => {
+    if (!user) return;
+    if (!form.line1 && !form.pincode && !form.city && !form.state) return;
+    try {
+      window.localStorage.setItem(
+        `sh_checkout_addr_v1:${user.id}`,
+        JSON.stringify({
+          full_name: form.full_name,
+          phone: form.phone,
+          email: form.email,
+          line1: form.line1,
+          line2: form.line2,
+          city: form.city,
+          state: form.state,
+          pincode: form.pincode,
+        }),
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [user, form]);
+
+  // Auto-detect City & State whenever customer enters a valid 6-digit Indian pincode
+  useEffect(() => {
+    const cleanPin = form.pincode.replace(/\D/g, "");
+    if (cleanPin.length !== 6) {
+      if (cleanPin.length === 0) setPincodeHint(null);
+      return;
+    }
+    if (!/^[1-9]\d{5}$/.test(cleanPin)) {
+      setPincodeHint("Enter a valid 6-digit Indian pincode");
+      return;
+    }
+    if (lastLookedUpPinRef.current === cleanPin && form.city && form.state) {
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      lastLookedUpPinRef.current = cleanPin;
+      setPincodeLoading(true);
+      setPincodeHint(null);
+      try {
+        const res = await lookupPincodeFn({ data: { pincode: cleanPin } });
+        if (cancelled) return;
+        if (res.ok && res.city && res.state) {
+          setForm((f) => ({
+            ...f,
+            city: res.city || f.city,
+            state: res.state || f.state,
+          }));
+          setPincodeHint(`${res.city}, ${res.state}`);
+        } else {
+          setPincodeHint("Pincode not recognized — please enter city & state");
+        }
+      } catch {
+        if (!cancelled) {
+          setPincodeHint(null);
+        }
+      } finally {
+        if (!cancelled) setPincodeLoading(false);
+      }
+    }, 180);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [form.pincode, form.city, form.state, lookupPincodeFn]);
 
   const discountedSubtotal = Math.max(0, subtotal - discount);
   const shipping = shippingWaived || discountedSubtotal >= 799 ? 0 : 49;
@@ -485,7 +622,14 @@ function Checkout() {
             <div className="flex items-center gap-2 min-w-0">
               <UserCheck className="size-4 text-burnt-orange shrink-0" />
               <span className="truncate">
-                Signed in as <b className="font-semibold text-espresso">{user.email}</b>
+                Signed in as{" "}
+                <b className="font-semibold text-espresso">
+                  {(user.email ?? "").endsWith("@phone.saurashtrahoney.com")
+                    ? (user.user_metadata as { phone?: string } | undefined)?.phone ||
+                      form.phone ||
+                      "Verified Mobile Account"
+                    : user.email}
+                </b>
               </span>
             </div>
             <Link
@@ -498,7 +642,21 @@ function Checkout() {
 
           {addresses.length > 0 && (
             <div className="mt-6">
-              <div className="text-xs font-bold tracking-widest text-espresso">SAVED ADDRESSES</div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-bold tracking-widest text-espresso">SAVED ADDRESSES</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelected("");
+                    lastLookedUpPinRef.current = "";
+                    setPincodeHint(null);
+                    setForm((f) => ({ ...f, pincode: "", line1: "", line2: "", city: "", state: "" }));
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold text-burnt-orange hover:underline"
+                >
+                  <Plus className="size-3.5" /> Add new address
+                </button>
+              </div>
               <div className="mt-2 grid sm:grid-cols-2 gap-2">
                 {addresses.map((a) => (
                   <label
@@ -542,18 +700,31 @@ function Checkout() {
                 className="w-full border border-border rounded-lg px-3 py-2.5 text-sm bg-background min-w-0 focus:border-burnt-orange focus:outline-none"
               />
               <div className="sm:col-span-2">
-                <input
-                  placeholder="Verified account email"
-                  autoComplete="email"
-                  inputMode="email"
-                  value={form.email}
-                  readOnly
-                  className="w-full border border-border/80 rounded-lg px-3 py-2.5 text-sm bg-muted/40 min-w-0 text-muted-foreground cursor-not-allowed focus:outline-none"
-                />
-                <div className="mt-1 text-[11px] text-muted-foreground flex items-center gap-1">
-                  <ShieldCheck className="size-3 text-burnt-orange" /> Verified email linked to your
-                  account order history
-                </div>
+                {!(user.email ?? "").endsWith("@phone.saurashtrahoney.com") ? (
+                  <>
+                    <input
+                      placeholder="Verified account email"
+                      autoComplete="email"
+                      inputMode="email"
+                      value={form.email}
+                      readOnly
+                      className="w-full border border-border/80 rounded-lg px-3 py-2.5 text-sm bg-muted/40 min-w-0 text-muted-foreground cursor-not-allowed focus:outline-none"
+                    />
+                    <div className="mt-1 text-[11px] text-muted-foreground flex items-center gap-1">
+                      <ShieldCheck className="size-3 text-burnt-orange" /> Verified email linked to
+                      your account order history
+                    </div>
+                  </>
+                ) : (
+                  <input
+                    placeholder="Email address for order updates *"
+                    autoComplete="email"
+                    inputMode="email"
+                    value={form.email}
+                    onChange={(e) => setForm({ ...form, email: e.target.value })}
+                    className="w-full border border-border rounded-lg px-3 py-2.5 text-sm bg-background min-w-0 focus:border-burnt-orange focus:outline-none"
+                  />
+                )}
               </div>
             </div>
 
@@ -561,6 +732,38 @@ function Checkout() {
               SHIPPING ADDRESS
             </div>
             <div className="grid sm:grid-cols-2 gap-2">
+              <div className="sm:col-span-2">
+                <div className="relative">
+                  <input
+                    placeholder="Pincode * (Enter 6-digit pincode to auto-fill City & State)"
+                    autoComplete="postal-code"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={form.pincode}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        pincode: e.target.value.replace(/\D/g, "").slice(0, 6),
+                      })
+                    }
+                    className="w-full border border-border rounded-lg px-3 py-2.5 pr-9 text-sm bg-background min-w-0 focus:border-burnt-orange focus:outline-none"
+                  />
+                  {pincodeLoading ? (
+                    <Loader2 className="size-4 animate-spin text-burnt-orange absolute right-3 top-1/2 -translate-y-1/2" />
+                  ) : (
+                    <MapPin className="size-4 text-muted-foreground absolute right-3 top-1/2 -translate-y-1/2" />
+                  )}
+                </div>
+                {pincodeHint && (
+                  <div
+                    className={`mt-1 text-[11px] font-medium ${
+                      pincodeHint.includes(",") ? "text-emerald-700" : "text-muted-foreground"
+                    }`}
+                  >
+                    {pincodeHint.includes(",") ? `✓ Detected: ${pincodeHint}` : pincodeHint}
+                  </div>
+                )}
+              </div>
               <input
                 placeholder="Address line 1 *"
                 autoComplete="address-line1"
@@ -587,14 +790,6 @@ function Checkout() {
                 autoComplete="address-level1"
                 value={form.state}
                 onChange={(e) => setForm({ ...form, state: e.target.value })}
-                className="w-full border border-border rounded-lg px-3 py-2.5 text-sm bg-background min-w-0 focus:border-burnt-orange focus:outline-none"
-              />
-              <input
-                placeholder="Pincode *"
-                autoComplete="postal-code"
-                inputMode="numeric"
-                value={form.pincode}
-                onChange={(e) => setForm({ ...form, pincode: e.target.value })}
                 className="w-full border border-border rounded-lg px-3 py-2.5 text-sm bg-background min-w-0 focus:border-burnt-orange focus:outline-none"
               />
             </div>
